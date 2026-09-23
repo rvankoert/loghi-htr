@@ -90,5 +90,38 @@ class TestDataLoader(unittest.TestCase):
             # Assert the sample weights
             self.assertEqual(sample_weight, float(image_info_tuple[2]))
 
+    def test_load_images_with_max_width(self):
+        # Create a synthetic wide line image (2000x50)
+        import tempfile
+
+        from PIL import Image
+
+        vocab = list("abc")
+        tokenizer = self.Tokenizer(tokens=vocab)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image_path = os.path.join(tmpdir, "wide.png")
+            image = Image.new("L", (2000, 50), color=255)
+            image.save(image_path)
+
+            # With a low max_width, the width is capped at 200, while the
+            # height stays 64 (label "ab" needs only 32 px, so the CTC
+            # width padding does not interfere)
+            dg = self.DataLoader(tokenizer=tokenizer, height=64, channels=1,
+                                 max_width=200)
+            preprocessed_image, encoded_label, sample_weight = \
+                dg.process_sample((image_path, "ab", "1.0"))
+            self.assertEqual(preprocessed_image.shape[1], 64)
+            self.assertEqual(preprocessed_image.shape[0], 200)
+
+            # Without a cap (default), the width keeps the aspect ratio:
+            # 2000 * (64 / 50) = 2560
+            dg_default = self.DataLoader(tokenizer=tokenizer, height=64,
+                                         channels=1)
+            preprocessed_image, encoded_label, sample_weight = \
+                dg_default.process_sample((image_path, "ab", "1.0"))
+            self.assertEqual(preprocessed_image.shape[1], 64)
+            self.assertEqual(preprocessed_image.shape[0], 2560)
+
 if __name__ == '__main__':
     unittest.main()

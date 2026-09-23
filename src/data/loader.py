@@ -37,7 +37,8 @@ class DataLoader:
                  height: int = 64,
                  channels: int = 1,
                  augmentation_model: tf.keras.Model = None,
-                 is_training: bool = True):
+                 is_training: bool = True,
+                 max_width: int = 99999):
         """
         Initializes the DataLoader.
 
@@ -53,12 +54,19 @@ class DataLoader:
             The augmentation model to be applied to the image (default is None).
         is_training : bool, optional
             Whether the model is in training mode (default is True).
+        max_width : int, optional
+            The maximum width of the preprocessed image. Lines wider than
+            this are stretched to fit (default is 99999). Bounding this
+            keeps the maximum batch (and thus memory) size predictable.
+            Note that it must stay large enough for CTC decoding, i.e. at
+            least 16 pixels per label character.
         """
         self.tokenizer = tokenizer
         self.height = height
         self.channels = channels
         self.augment_model = augmentation_model
         self.is_training = is_training
+        self.max_width = max_width
 
     @tf.function
     def load_image(self, image_path: tf.Tensor) -> tf.Tensor:
@@ -82,9 +90,19 @@ class DataLoader:
         image = safe_decode_image(image_content, channels=self.channels, expand_animations=False)
         image.set_shape([None, None, self.channels])  # Explicitly set shape
 
-        # Resize and normalize the image
+        # Resize and normalize the image. The width is capped at max_width
+        # to keep the maximum batch (and memory) size predictable.
         image = tf.image.resize(
-            image, [self.height, tf.constant(99999, dtype=tf.int32)], preserve_aspect_ratio=True)
+            image, [self.height, tf.constant(self.max_width, dtype=tf.int32)],
+            preserve_aspect_ratio=True)
+        # If the line is wider than max_width, the resize above also shrinks
+        # the height to keep the aspect ratio. Stretch it back to
+        # (height, max_width) in that case.
+        image = tf.cond(
+            tf.shape(image)[0] < self.height,
+            lambda: tf.image.resize(
+                image, [self.height, tf.constant(self.max_width, dtype=tf.int32)]),
+            lambda: image)
         image = tf.cast(image, tf.float32) / 255.0
 
         if self.augment_model:

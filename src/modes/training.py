@@ -83,12 +83,13 @@ def train_model(model: tf.keras.Model,
         if config["steps_per_epoch"] else None
 
     # Train the model
+    # NOTE: shuffle is not applicable to tf.data.Dataset inputs (the dataset
+    # is already shuffled in the data pipeline), so it is not passed here.
     history = model.fit(
         training_dataset,
         validation_data=validation_dataset,
         epochs=config["epochs"],
         callbacks=callbacks,
-        shuffle=True,
         steps_per_epoch=steps_per_epoch,
         verbose=config["training_verbosity_mode"]
     )

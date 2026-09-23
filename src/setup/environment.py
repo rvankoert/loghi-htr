@@ -95,6 +95,8 @@ def setup_environment(config: Config) -> tf.distribute.Strategy:
         active_gpus = []
     elif config["gpu"].lower() == "all":
         active_gpus = gpu_devices
+        for gpu in active_gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
     else:
         gpus = config["gpu"].split(',')
         active_gpus = []

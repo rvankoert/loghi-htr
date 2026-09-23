@@ -69,6 +69,7 @@ class DataManager:
                  augmentation_model: Optional[tf.keras.Model] = None):
 
         self.height = img_size[0]
+        self.max_width = img_size[1]
         self.channels = img_size[2]
         self.config = config
         self.tokenizer = tokenizer
@@ -530,7 +531,8 @@ class DataManager:
             height=self.height,
             channels=self.channels,
             augmentation_model=self.augmentation_model,
-            is_training=is_training
+            is_training=is_training,
+            max_width=self.max_width
         )
 
         # Map the processing function with parallel calls

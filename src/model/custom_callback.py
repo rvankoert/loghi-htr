@@ -4,9 +4,11 @@
 import json
 import logging
 import os
+import queue
 import threading
 
 # > Third party libraries
+import psutil
 import tensorflow as tf
 
 # > Local dependencies
@@ -62,6 +64,10 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
         self.normalization_file = normalization_file
         self.logging_level = logging_level
         self.best_val_metric = float("inf")
+        # Single-worker save queue holding at most one pending save, so that
+        # at most one model clone is kept in memory at a time
+        self._save_queue = queue.Queue(maxsize=1)
+        self._save_worker = None
         self._setup_logging()
 
     def _setup_logging(self):
@@ -73,7 +79,12 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
 
     def _async_save_model(self, subdir: str):
         """
-        Save the model and additional data asynchronously.
+        Queue the model and additional data for asynchronous saving.
+
+        Saves are processed by a single background worker, and at most one
+        save is queued at a time. If a save is already in progress, the new
+        one is skipped. This prevents memory buildup from stacked model
+        clones when saving is slower than an epoch.
 
         Parameters
         ----------
@@ -81,7 +92,31 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
             Subdirectory name under the main output directory to save the
             model.
         """
-        threading.Thread(target=self._save_model, args=(subdir,)).start()
+        self._start_save_worker()
+        try:
+            self._save_queue.put_nowait(subdir)
+        except queue.Full:
+            self.logger.warning(
+                "Skipping save of '%s': a previous save is still in progress",
+                subdir)
+
+    def _start_save_worker(self):
+        """Start the background save worker thread if it is not running."""
+        if self._save_worker is None or not self._save_worker.is_alive():
+            self._save_worker = threading.Thread(
+                target=self._save_worker_loop, name="loghi-model-saver",
+                daemon=True)
+            self._save_worker.start()
+
+    def _save_worker_loop(self):
+        """Process saves from the queue until a None sentinel is received."""
+        while True:
+            subdir = self._save_queue.get()
+            if subdir is None:
+                self._save_queue.task_done()
+                break
+            self._save_model(subdir)
+            self._save_queue.task_done()
 
     def _save_model(self, subdir: str):
         """
@@ -171,6 +206,9 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
         print()
         self.logger.info(logging_text)
 
+        # Log memory usage to help diagnose memory growth
+        self._log_memory_stats(epoch)
+
         # Save model if necessary
         if self.save_best and current_val_metric is not None:
             if current_val_metric < self.best_val_metric:
@@ -186,4 +224,51 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
                 ckpt_name += f"_val_{current_val_metric:.4f}"
             self.logger.info("Saving checkpoint...")
             self._async_save_model(ckpt_name)
-            self.logger.info("Checkpoint saved.")
+
+    def on_train_end(self, logs: dict = None):
+        """
+        Actions to perform at the end of training.
+
+        Waits for the background save worker to finish any pending save so
+        no model clones are left in memory when training exits.
+
+        Parameters
+        ----------
+        logs : dict, optional
+            A dictionary of logs from the training process.
+        """
+        if self._save_worker is not None:
+            self._save_queue.put(None)
+            self._save_worker.join()
+            self._save_worker = None
+
+    def _log_memory_stats(self, epoch: int):
+        """
+        Log memory usage statistics for the current epoch.
+
+        Logs per-GPU current/peak memory (when GPUs are visible), the
+        process RSS, and the number of active threads. This helps diagnose
+        memory growth during training.
+
+        Parameters
+        ----------
+        epoch : int
+            The index of the epoch that just ended.
+        """
+        parts = []
+        try:
+            num_gpus = len(tf.config.list_physical_devices("GPU"))
+            for i in range(num_gpus):
+                info = tf.config.experimental.get_memory_info("GPU:{}".format(i))
+                parts.append(
+                    "GPU{}: {:.1f}MB/{:.1f}MB (current/peak)"
+                    .format(i, info["current"] / 1e6, info["peak"] / 1e6))
+        except Exception as e:
+            parts.append("GPU: n/a ({})".format(type(e).__name__))
+        try:
+            rss_mb = psutil.Process().memory_info().rss / 1e6
+            parts.append("RSS: {:.1f}MB".format(rss_mb))
+        except Exception as e:
+            parts.append("RSS: n/a ({})".format(type(e).__name__))
+        parts.append("threads: {}".format(threading.active_count()))
+        self.logger.info("Epoch %d memory - %s", epoch, " | ".join(parts))
