@@ -4,6 +4,7 @@
 from typing import Tuple, Optional
 
 # > Third party libraries
+import numpy as np
 import tensorflow as tf
 
 # > Local dependencies
@@ -11,21 +12,29 @@ from utils.text import Tokenizer
 
 
 def safe_decode_image_py(image_bytes, channels=3, expand_animations=False):
-    import tensorflow as tf
-    # Convert Tensor arguments to Python types
-    if isinstance(channels, tf.Tensor):
-        channels = int(channels.numpy())
-    if isinstance(expand_animations, tf.Tensor):
-        expand_animations = bool(expand_animations.numpy())
+    """Callback for tf.numpy_function — receives/returns numpy values."""
+    # tf.numpy_function passes numpy scalars or 0-d arrays; convert them to
+    # Python types before use.
+    if isinstance(image_bytes, (np.ndarray, np.generic)):
+        image_bytes = image_bytes.item()
+    if isinstance(channels, (np.ndarray, np.generic)):
+        channels = int(channels)
+    if isinstance(expand_animations, (np.ndarray, np.generic)):
+        expand_animations = bool(expand_animations)
     try:
         image = tf.io.decode_image(
-            image_bytes, channels=channels, expand_animations=expand_animations)
+            image_bytes, channels=channels,
+            expand_animations=expand_animations)
     except tf.errors.InvalidArgumentError:
         image = tf.zeros([64, 64, channels], dtype=tf.uint8)
-    return image
+    return image.numpy()
+
 
 def safe_decode_image(image_bytes, channels=3, expand_animations=False):
-    return tf.py_function(
+    # tf.numpy_function (PyFuncStateless kernel) instead of tf.py_function
+    # (EagerPyFunc): the latter leaks unboundedly per call in tf.data
+    # pipelines (tensorflow/tensorflow#35084, #51839, #61344).
+    return tf.numpy_function(
         func=safe_decode_image_py,
         inp=[image_bytes, channels, expand_animations],
         Tout=tf.uint8

@@ -141,3 +141,6 @@ output/*
 .vscode/
 
 src/loghi-htr-models
+src/output
+
+plans/

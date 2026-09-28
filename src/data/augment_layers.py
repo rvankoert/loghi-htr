@@ -5,7 +5,7 @@ import random
 import logging
 
 # > Third party libraries
-import elasticdeform.tf as etf
+import elasticdeform
 import numpy as np
 from skimage.filters import threshold_otsu, threshold_sauvola
 import tensorflow as tf
@@ -83,6 +83,36 @@ class ShearXLayer(tf.keras.layers.Layer):
 class ElasticTransformLayer(tf.keras.layers.Layer):
     def __init__(self, **kwargs):
         super(ElasticTransformLayer, self).__init__(**kwargs)
+        self.sigma = 5
+        self.points = 3
+        self.order = 3
+        self.mode = 'nearest'
+        self.cval = 0.0
+        # elasticdeform.deform_grid defaults to prefilter=True, which the
+        # previous elasticdeform.tf.deform_grid call relied on; keep it so
+        # the deformation is unchanged.
+        self.prefilter = True
+
+    @staticmethod
+    def _deform_grid_npy(image, displacement, order, mode, cval,
+                         prefilter, axis):
+        """Same numpy computation as elasticdeform.tf.deform_grid (fwd).
+
+        Runs under tf.numpy_function (PyFuncStateless kernel) instead of
+        tf.py_function (EagerPyFunc), which leaks unboundedly per call in
+        tf.data pipelines (tensorflow/tensorflow#35084, #51839, #61344).
+        """
+        if isinstance(mode, (np.ndarray, np.generic)):
+            mode = mode.item()
+        if isinstance(mode, bytes):
+            mode = mode.decode()
+        return elasticdeform.deform_grid(
+            [image], displacement,
+            order=int(order),
+            mode=str(mode),
+            cval=float(cval),
+            prefilter=bool(prefilter),
+            axis=(int(axis[0]), int(axis[1])))[0]
 
     @tf.function
     def call(self, inputs, training=None):
@@ -104,9 +134,9 @@ class ElasticTransformLayer(tf.keras.layers.Layer):
 
         Notes
         -----
-        - The `etf.deform_grid` function is used to apply the deformation. It
-        allows control over the axis of deformation and the interpolation
-        order.
+        - The `elasticdeform.deform_grid` function is used to apply the
+        deformation (run through `tf.numpy_function`). It allows control over
+        the axis of deformation and the interpolation order.
         - The deformation values are clipped to ensure they stay within the
         [0, 1] range, which is important for subsequent image processing
         layers.
@@ -125,14 +155,21 @@ class ElasticTransformLayer(tf.keras.layers.Layer):
         inputs = tf.cast(inputs, tf.float32)
 
         # Random grid for elastic operation
-        displacement_val = tf.random.normal([2, 3, 3]) * 5
+        displacement_val = tf.random.normal(
+            [2, self.points, self.points]) * self.sigma
 
         # Interpolation-order heavily influences result, operate on axis 1 and
-        # 2, since 0 is batch and 3 is channel
-        x_deformed = etf.deform_grid(
-            inputs, displacement_val, axis=(1, 2), order=3,
-            mode='nearest'
-        )
+        # 2, since 0 is batch and 3 is channel.
+        # tf.numpy_function (PyFuncStateless kernel) instead of
+        # tf.py_function (EagerPyFunc): the latter leaks unboundedly per call
+        # in tf.data pipelines (tensorflow/tensorflow#35084, #51839, #61344).
+        # The custom_gradient backward of elasticdeform.tf.deform_grid is dead
+        # code here: no gradients ever flow through the data pipeline.
+        x_deformed = tf.numpy_function(
+            self._deform_grid_npy,
+            [inputs, displacement_val, self.order, self.mode, self.cval,
+             self.prefilter, (1, 2)],
+            Tout=[inputs.dtype])
 
         # Ensure output normalization for further augments
         x_deformed = tf.clip_by_value(x_deformed,
