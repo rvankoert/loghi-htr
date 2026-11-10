@@ -474,15 +474,15 @@ class DataManager:
                 pass
         return sample_weight
 
-    def get_filename(self, partition: str, item_id: int):
+    def get_filename(self, partition: str, item_id: int) -> str:
         """ Get the filename for the given partition and item id """
         return self.raw_data[partition][0][item_id]
 
-    def get_ground_truth(self, partition: str, item_id: int):
+    def get_ground_truth(self, partition: str, item_id: int) -> str:
         """ Get the ground truth for the given partition and item id """
         return self.raw_data[partition][1][item_id]
 
-    def get_train_batches(self):
+    def get_train_batches(self) -> int:
         """ Get the number of batches for training """
         total = len(self.raw_data['train'][0])
         return int(np.ceil(total / self.config['batch_size']))

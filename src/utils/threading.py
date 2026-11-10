@@ -62,29 +62,47 @@ class ResultWriter(Thread):
         return self.written_line_count
 
     def stop(self):
-        """Stop the writer thread gracefully."""
-        # First process all remaining items in the queue
-        logging.info(f"Stopping ResultWriter with {self.queue.qsize()} items in queue")
-        try:
-            while not self.queue.empty():
+        """Stop the writer thread gracefully.
+
+        The thread is signalled and joined *first*; only then are leftover
+        queue items drained and written. Writing from here while the writer
+        thread is still running (it holds its own file handle opened with
+        'w') can let its in-flight batch overwrite the lines stop() appends
+        with its 'a' handle, silently losing data - see
+        tests/test_worker_shutdown.py::TestResultWriter.
+        """
+        # Signal the thread to stop and wait for it to finish its in-flight
+        # batch and exit
+        self.running = False
+        self.stop_event.set()
+        if self.is_alive() and self is not threading.current_thread():
+            self.join(timeout=30.0)
+            if self.is_alive():
+                logging.warning(
+                    "ResultWriter thread still alive after join timeout; "
+                    "draining the queue may race with it")
+
+        # The thread has exited: any items still in the queue were not
+        # written. Drain and write them now (single writer, no contention).
+        drained = 0
+        while True:
+            try:
                 batch_result = self.queue.get(block=False)
+            except Empty:
+                break
+            try:
                 with open(self.output_file, "a", encoding="utf-8") as f:
                     for result in batch_result:
                         result_str = f"{result['filename']}\t{result['confidence']}\t{result['prediction']}"
                         f.write(result_str + "\n")
                         self.written_line_count += 1
                     f.flush()
-                self.queue.task_done()
-        except Exception as e:
-            logging.error(f"Error processing remaining items: {e}")
-
-        # Now signal the thread to stop
-        self.running = False
-        self.stop_event.set()
-
-        # Only join if this isn't the current thread
-        if self.is_alive() and self is not threading.current_thread():
-            self.join(timeout=10.0)
+            except Exception as e:
+                logging.error(f"Error processing remaining items: {e}")
+            self.queue.task_done()
+            drained += 1
+        logging.info(f"Stopping ResultWriter (drained {drained} queued "
+                     f"batch(es) after thread stop)")
 
 class MetricsCalculator(Thread):
     """

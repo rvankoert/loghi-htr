@@ -3,7 +3,7 @@
 numpy==2.2.6
 editdistance==0.8.1
 tensorflow[and-cuda]==2.21.0
-keras==3.12.3
+keras==3.12.4
 matplotlib==3.10.9
 opencv_python==4.14.0.94
 elasticdeform @ git+https://github.com/gvtulder/elasticdeform@830b0294701c31547807b2acfcc4dc0bb4f98217

@@ -42,7 +42,11 @@ def setup_workers(
     List[DecodingWorker]
         A list of initialized and started decoding workers.
     """
-    num_decode_workers: int = 1
+    # Historically forced to 1 (cc6a2ba) after slicing errors with multiple
+    # workers. The --decoding_threads flag (default 1) is honoured again so
+    # the multi-worker topology can be exercised manually; see
+    # tests/manual/README.md.
+    num_decode_workers: int = max(1, int(config["decoding_threads"]))
     decode_workers: List[DecodingWorker] = [
         DecodingWorker(
             data_manager.tokenizer,
@@ -95,15 +99,17 @@ def process_batches(dataset, model, config, data_manager, decode_workers, mode, 
             if stop_event.is_set():
                 logging.warning("Processing stopped due to worker error")
                 break
-
+            logging.warning("Processing batch %d", i)
             # Unpack the batch
             images, labels, sample_weights = batch
+            logging.warning("Batch %d: images shape: %s, labels shape: %s", i, images.shape, labels.shape)
             current_batch_size = tf.shape(images)[0]
+            logging.warning("Current batch size: %d", current_batch_size)
 
             # Get filenames and ground truth if needed
             filenames = [data_manager.get_filename(mode, i * config["batch_size"] + j)
                          for j in range(current_batch_size)]
-
+            logging.warning("Processing batch %d Ground truth needed: %s Config batch_size: %d", i, need_ground_truth, config["batch_size"])
             y_true = None
             if need_ground_truth:
                 y_true = [data_manager.get_ground_truth(mode, i * config["batch_size"] + j)
@@ -111,7 +117,9 @@ def process_batches(dataset, model, config, data_manager, decode_workers, mode, 
 
             # Perform prediction with error handling
             try:
+                logging.warning("Performing prediction on batch %d", i)
                 predictions = model.predict_on_batch(images)
+                logging.warning("Predictions shape: %s", predictions.shape)
 
                 # Ensure predictions and filenames have matching length
                 if len(predictions) > len(filenames):

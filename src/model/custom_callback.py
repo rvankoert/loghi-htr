@@ -37,6 +37,10 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
         Path to the normalization file to be saved with the model.
     logging_level : str, default 'info'
         Logging level to be used in the callback.
+    rss_sample_steps : int, default 250
+        Log process RSS every N training batches (0 to disable). A per-step
+        RSS series distinguishes per-step memory growth from per-epoch
+        growth (e.g. tf.data iterator churn or model saves).
 
     Attributes
     ----------
@@ -50,7 +54,7 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
     def __init__(self, save_best: bool = True, save_checkpoint: bool = True,
                  output: str = "output", tokenizer: Tokenizer = None,
                  config: Config = None, normalization_file: str = None,
-                 logging_level: str = "info"):
+                 logging_level: str = "info", rss_sample_steps: int = 250):
         """
         Initialize the callback with provided configuration.
         """
@@ -64,6 +68,11 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
         self.normalization_file = normalization_file
         self.logging_level = logging_level
         self.best_val_metric = float("inf")
+        # Log process RSS every N training batches (0 disables): a per-step
+        # RSS series distinguishes per-step memory growth from per-epoch
+        # growth (e.g. tf.data iterator churn or model saves).
+        self.rss_sample_steps = rss_sample_steps
+        self._current_epoch = 0
         # Single-worker save queue holding at most one pending save, so that
         # at most one model clone is kept in memory at a time
         self._save_queue = queue.Queue(maxsize=1)
@@ -146,13 +155,20 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
             os.makedirs(outputdir, exist_ok=True)
             model_path = os.path.join(outputdir, "model.keras")
 
-            # Save model on CPU to avoid extra GPU memory usage
+            # Save model on CPU to avoid extra GPU memory usage.
+            # When no layer is frozen, save the model directly: the clone
+            # below only exists to unfreeze layers, and cloning allocates a
+            # full second copy of the weights (hundreds of MB of transient
+            # host memory per save).
             with tf.device("/CPU:0"):
-                unfrozen_model = tf.keras.models.clone_model(functional_model)
-                unfrozen_model.set_weights(functional_model.get_weights())
-                for layer in unfrozen_model.layers:
-                    layer.trainable = True
-                unfrozen_model.save(model_path)
+                if all(layer.trainable for layer in functional_model.layers):
+                    functional_model.save(model_path)
+                else:
+                    unfrozen_model = tf.keras.models.clone_model(functional_model)
+                    unfrozen_model.set_weights(functional_model.get_weights())
+                    for layer in unfrozen_model.layers:
+                        layer.trainable = True
+                    unfrozen_model.save(model_path)
 
             if self.tokenizer:
                 self.tokenizer.save_to_json(os.path.join(outputdir, "tokenizer.json"))
@@ -182,6 +198,27 @@ class LoghiCustomCallback(tf.keras.callbacks.Callback):
 
         logs = logs or {}
         logs["lr"] = current_lr
+
+        # Periodic step-level RSS sampling: a linear ramp within an epoch
+        # indicates per-step growth; flat within epochs with steps at the
+        # boundaries indicates per-epoch growth (iterator churn / saves).
+        if self.rss_sample_steps > 0 and batch % self.rss_sample_steps == 0:
+            rss_mb = psutil.Process().memory_info().rss / 1e6
+            self.logger.info("Epoch %s batch %s - RSS: %.1fMB",
+                             self._current_epoch, batch, rss_mb)
+
+    def on_epoch_begin(self, epoch: int, logs: dict = None):
+        """
+        Remember the current epoch for the step-level RSS logging.
+
+        Parameters
+        ----------
+        epoch : int
+            The index of the epoch that is about to start.
+        logs : dict, optional
+            A dictionary of logs from the training process.
+        """
+        self._current_epoch = epoch
 
     def on_epoch_end(self, epoch: int, logs: dict = None):
         """

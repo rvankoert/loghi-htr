@@ -1,18 +1,44 @@
 # Imports
 
 # > Standard Library
+import io
 from typing import Tuple, Optional
 
 # > Third party libraries
 import numpy as np
 import tensorflow as tf
+from PIL import Image
 
 # > Local dependencies
 from utils.text import Tokenizer
 
 
 def safe_decode_image_py(image_bytes, channels=3, expand_animations=False):
-    """Callback for tf.numpy_function — receives/returns numpy values."""
+    """Callback for tf.numpy_function — PIL decode, NO nested TF ops.
+
+    Workaround for the TF 2.21 StridedSlice race (stridedslice-error.md
+    §14/§16): a numpy_function callback that runs nested eager TF work
+    (tf.io.decode_image) on the shared default EagerExecutor misroutes
+    tensors in the parallel map stage under load (~10% of runs). This
+    callback does pure C/numpy work (PIL) under the GIL, so no nested TF
+    execution happens — the race does not reproduce (0/60 micro-harness;
+    0/180 no-nested-eager baseline). The tf.numpy_function wrapper is kept
+    (not tf.py_function) to retain the a828c93 memory-leak fix.
+
+    The channels=1 gray conversion is bit-exact vs tf.io.decode_image on
+    8-bit images: it replicates libpng's png_do_rgb_to_gray, which TF
+    invokes via png_set_rgb_to_gray(png, 1, 0.299, 0.587)
+    (tensorflow/core/lib/png/png_io.cc) — coefficients 9797/19234/3737
+    (truncated double*32768/100000), gray = (rc*R + gc*G + bc*B) >> 15
+    (truncated), identity when R==G==B. Verified: 0 mismatches over
+    54,865,986 pixels (1000 real job images).
+
+    expand_animations is effectively ignored (PIL returns the first frame,
+    matching tf.io.decode_image(expand_animations=False)); the only call
+    site (load_image) passes False.
+
+    Returns a numpy array (uint8, HxWxC) — the tf.numpy_function contract.
+    """
     # tf.numpy_function passes numpy scalars or 0-d arrays; convert them to
     # Python types before use.
     if isinstance(image_bytes, (np.ndarray, np.generic)):
@@ -22,18 +48,29 @@ def safe_decode_image_py(image_bytes, channels=3, expand_animations=False):
     if isinstance(expand_animations, (np.ndarray, np.generic)):
         expand_animations = bool(expand_animations)
     try:
-        image = tf.io.decode_image(
-            image_bytes, channels=channels,
-            expand_animations=expand_animations)
-    except tf.errors.InvalidArgumentError:
-        image = tf.zeros([64, 64, channels], dtype=tf.uint8)
-    return image.numpy()
+        img = Image.open(io.BytesIO(image_bytes))
+        if channels == 1:
+            rgb = np.array(img.convert("RGB"), dtype=np.int32)
+            R, G, B = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+            gray = np.where((R == G) & (R == B), R,
+                            (9797 * R + 19234 * G + 3737 * B) >> 15)
+            return gray.astype(np.uint8)[:, :, None]
+        return np.array(img.convert("RGB"), dtype=np.uint8)
+    except Exception:
+        # Same corrupt/undecodable-image fallback as before: 64x64 zeros
+        # (becomes 0.5 after the 0.5 - x/255 transform in load_image).
+        # Catches Exception (not just tf's InvalidArgumentError): PIL raises
+        # OSError/UnidentifiedImageError/etc. for corrupt data.
+        return np.zeros((64, 64, channels), dtype=np.uint8)
 
 
 def safe_decode_image(image_bytes, channels=3, expand_animations=False):
     # tf.numpy_function (PyFuncStateless kernel) instead of tf.py_function
     # (EagerPyFunc): the latter leaks unboundedly per call in tf.data
     # pipelines (tensorflow/tensorflow#35084, #51839, #61344).
+    # NOTE (stridedslice-error.md §14): keep this callback TF-op-free.
+    # PyFunc + nested eager TF work in the callback triggers the StridedSlice
+    # race; the PIL decode above is the workaround (Option B).
     return tf.numpy_function(
         func=safe_decode_image_py,
         inp=[image_bytes, channels, expand_animations],
