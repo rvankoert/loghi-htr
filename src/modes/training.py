@@ -75,12 +75,14 @@ def train_model(model: tf.keras.Model,
         )
         callbacks.append(early_stopping)
 
-    # Determine the number of steps per epoch
-    # NOTE: None means that the number of steps is equal to the number of
-    # batches in the dataset (default behavior)
-    # FIXME: steps_per_epoch is not working properly
+    # Determine the number of steps per epoch.
+    # Always provide a concrete value (defaulting to the number of training
+    # batches) so Keras reuses a single tf.data iterator across epochs. A
+    # None value makes Keras rebuild the iterator — and with it the
+    # full-corpus shuffle buffer + worker pool — every epoch, ratcheting
+    # host RAM.
     steps_per_epoch = config["steps_per_epoch"] \
-        if config["steps_per_epoch"] else None
+        if config["steps_per_epoch"] else data_manager.get_train_batches()
 
     # Train the model
     # NOTE: shuffle is not applicable to tf.data.Dataset inputs (the dataset

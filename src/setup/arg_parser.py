@@ -60,6 +60,14 @@ def get_arg_parser():
                                type=int, default=None, help="Number of steps "
                                "per training epoch. Default: None (calculated "
                                "based on dataset size).")
+    training_args.add_argument('--shuffle_buffer', metavar='shuffle_buffer',
+                               type=int, default=None,
+                               help="Maximum size of the tf.data shuffle "
+                               "buffer for training. Default: None (the full "
+                               "training set). For extremely large datasets, "
+                               "set this to a smaller value to reduce memory "
+                               "usage and pre-shuffle the training list "
+                               "file(s) first (see README).")
     training_args.add_argument('--output_checkpoints', action='store_true',
                                help="Enable continuous output of checkpoints "
                                "after each epoch. By default, only the best "

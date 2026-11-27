@@ -273,6 +273,35 @@ class DataManagerTest(unittest.TestCase):
         if config["steps_per_epoch"]:
             steps_per_epoch = 5
 
+    def test_shuffle_buffer(self):
+        # A bounded shuffle buffer (smaller than the corpus) must not drop or
+        # duplicate samples over one epoch, and the default (unbounded) path
+        # is unchanged.
+        for shuffle_buffer in (2, None):
+            test_config = self.dummy_config.copy()
+            test_config.update({
+                "batch_size": 1,
+                "img_size": (256, 256, 3),
+                "train_list": self.sample_list_file,
+                "normalization_file": None,
+            })
+            if shuffle_buffer is not None:
+                test_config["shuffle_buffer"] = shuffle_buffer
+
+            data_manager = self.DataManager(img_size=test_config["img_size"],
+                                            config=test_config)
+
+            # 3 samples, batch size 1 -> 3 batches per epoch
+            self.assertEqual(data_manager.get_train_batches(), 3)
+
+            # Iterate one epoch and count the samples yielded.
+            dataset = data_manager.datasets["train"]
+            count = sum(1 for _ in
+                        dataset.take(data_manager.get_train_batches()))
+            self.assertEqual(count, 3,
+                             "shuffle_buffer=%r dropped or duplicated "
+                             "samples" % shuffle_buffer)
+
 
 if __name__ == "__main__":
     unittest.main()

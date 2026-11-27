@@ -188,6 +188,7 @@ class Config:
                 "train_list": args.train_list,
                 "test_list": args.test_list,
                 "steps_per_epoch": args.steps_per_epoch,
+                "shuffle_buffer": args.shuffle_buffer,
                 "output_checkpoints": args.output_checkpoints,
                 "early_stopping_patience": args.early_stopping_patience,
                 "do_validate": args.do_validate,

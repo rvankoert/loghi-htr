@@ -11,7 +11,7 @@ fpdf==1.7.2
 scikit-image==0.25.2
 prometheus-client==0.26.0
 xlsxwriter==3.2.9
-Pillow==10.4.0
+Pillow>=13.0.0
 h5py==3.14.0
 fastapi[standard]==0.141.1
 # Pinned explicitly: fastapi leaves starlette open-ended; 0.46.x has CVEs (see DEPS-TODO)

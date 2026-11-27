@@ -521,7 +521,21 @@ class DataManager:
 
         # Shuffle and repeat if training
         if is_training:
-            dataset = dataset.shuffle(buffer_size=len(files),
+            # The shuffle buffer is bounded by the optional --shuffle_buffer
+            # setting. A full-corpus buffer uses a lot of host RAM on very
+            # large datasets (see plans/MEMORY-RESULTS-2026-09-28.md); when
+            # bounded, the training list file(s) should be pre-shuffled (see
+            # README).
+            try:
+                shuffle_buffer = self.config["shuffle_buffer"]
+            except KeyError:
+                shuffle_buffer = None
+            if shuffle_buffer is not None and shuffle_buffer < 1:
+                raise ValueError("shuffle_buffer must be a positive "
+                                 "integer or None.")
+            buffer_size = (min(len(files), shuffle_buffer)
+                           if shuffle_buffer is not None else len(files))
+            dataset = dataset.shuffle(buffer_size=buffer_size,
                                       reshuffle_each_iteration=True)
             dataset = dataset.repeat()
 
@@ -561,8 +575,12 @@ class DataManager:
         # Prefetch data
         dataset = dataset.prefetch(tf.data.AUTOTUNE)
 
-        # Assert the cardinality of the dataset if training
-        if steps_per_epoch is None:
+        # Assert the cardinality of the dataset if it is finite (not
+        # training). The training dataset is infinite (`.repeat()`); asserting
+        # a finite cardinality makes Keras treat it as exhausted and rebuild
+        # the tf.data iterator (full-corpus shuffle buffer + worker pool)
+        # every epoch, ratcheting host RAM.
+        if not is_training and steps_per_epoch is None:
             batches = int(np.ceil(len(self.raw_data[partition_name][0]) / self.config['batch_size']))
             dataset = dataset.apply(tf.data.experimental.assert_cardinality(batches))
 

@@ -42,7 +42,7 @@
         },
         "misc": {
             "decoding_threads": 2,
-            "deterministic": false
+            "deterministic": false,
             "normalization_file": null
         },
         "model": {
@@ -61,6 +61,7 @@
             "epochs": 40,
             "max_queue_size": 256,
             "output_checkpoints": false,
+            "shuffle_buffer": null,
             "steps_per_epoch": null,
             "test_list": null,
             "train_list": null,

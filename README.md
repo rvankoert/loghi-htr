@@ -72,6 +72,47 @@ Example of 'lines.txt' content:
 /path/to/texline/3.png  And another textline
 ```
 
+3. **(Extremely large datasets) Pre-shuffle the list file**
+
+    During training, samples are shuffled with a `tf.data` shuffle buffer that
+    by default covers the whole training set, which uses a lot of memory on
+    very large datasets. You can bound the buffer with `--shuffle_buffer <N>`
+    (or `"shuffle_buffer": N` in a config file) to reduce memory usage. When
+    the buffer is smaller than the training set, each epoch only mixes samples
+    *within* the buffer, so for extremely large datasets you should pre-shuffle
+    the training list file once before training, for example:
+
+    ```
+    shuf train.txt > train_shuffled.txt
+    ```
+
+    and point `--train_list` at the shuffled file. This keeps the effective
+    sample order well randomized while bounding memory usage.
+
+4. **(Very large datasets) Use a memory-friendly allocator**
+
+    On very large training runs, memory can creep up steadily across epochs
+    even after the first epoch. This is usually glibc heap-arena
+    fragmentation: with many CPU cores, glibc creates up to `8 * ncores`
+    arenas, and the many `tf.data` worker threads' large per-batch
+    allocate/free cycles retain freed memory per-arena instead of returning
+    it to the OS. To avoid this, start training with a bounded arena count and
+    the tcmalloc allocator, for example:
+
+    ```
+    MALLOC_ARENA_MAX=2 LD_PRELOAD=/path/to/libtcmalloc_minimal.so.4 \
+        python3 src/main.py --train_list ... 
+    ```
+
+    (On many systems tcmalloc is at
+    `/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4`.) Both variables must be
+    set before the process starts, so put them on the command line (or in the
+    environment) rather than in the Python code.
+
+    Note that `--width` dominates per-image memory: a width-65536 run uses
+    roughly 8x the per-image memory of a width-8192 run. Keep `--width` as
+    small as your data allows to reduce memory usage.
+
 ### Command-Line Options and Config File Usage
 
 Our tool provides various command-line options for stages such as training, validation, and inference. To simplify usage, especially for newcomers, we've introduced the option to run the script with a configuration file.
@@ -107,7 +148,7 @@ This command will use settings from the config file but overrides the GPU settin
 
 #### Available Command-Line Options
 
-You can still use command-line arguments. Some of the options include `--train_list`, `--do_validate`, `--learning_rate`, `--gpu`, `--batch_size`, `--epochs`, etc. For a full list and descriptions, refer to the help command:
+You can still use command-line arguments. Some of the options include `--train_list`, `--do_validate`, `--learning_rate`, `--gpu`, `--batch_size`, `--epochs`, `--shuffle_buffer`, etc. For a full list and descriptions, refer to the help command:
 
 ```
 python3 main.py --help
