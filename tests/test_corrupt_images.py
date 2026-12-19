@@ -76,6 +76,37 @@ class TestSafeDecodeImageCallback(unittest.TestCase):
         self.assertEqual(out.shape, (8, 16, 1))
         self.assertEqual(out.dtype, np.uint8)
 
+    def test_four_channels_keeps_alpha(self):
+        # 4-channel models (e.g. generic_new_17_2023_05_25_4channel) need the
+        # alpha channel of RGBA line images; it must match tf.io.decode_image.
+        arr = np.random.randint(0, 256, (8, 16, 4), dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+        out = safe_decode_image_py(np.array(buf.getvalue(), dtype=object), 4, False)
+        self.assertEqual(out.dtype, np.uint8)
+        self.assertEqual(out.shape, (8, 16, 4))
+        np.testing.assert_array_equal(out, arr)
+        expected = tf.io.decode_image(buf.getvalue(), channels=4, expand_animations=False).numpy()
+        np.testing.assert_array_equal(out, expected)
+
+    def test_four_channels_from_rgb_gets_opaque_alpha(self):
+        arr = np.random.randint(0, 256, (8, 16, 3), dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+        out = safe_decode_image_py(np.array(buf.getvalue(), dtype=object), 4, False)
+        self.assertEqual(out.shape, (8, 16, 4))
+        expected = tf.io.decode_image(buf.getvalue(), channels=4, expand_animations=False).numpy()
+        np.testing.assert_array_equal(out, expected)
+
+    def test_three_channels_drops_alpha(self):
+        arr = np.random.randint(0, 256, (8, 16, 4), dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+        out = safe_decode_image_py(np.array(buf.getvalue(), dtype=object), 3, False)
+        self.assertEqual(out.shape, (8, 16, 3))
+        expected = tf.io.decode_image(buf.getvalue(), channels=3, expand_animations=False).numpy()
+        np.testing.assert_array_equal(out, expected)
+
     def test_jpeg_input(self):
         jpeg = make_png_bytes(32, 16, fmt="JPEG")
         out = safe_decode_image_py(np.array(jpeg, dtype=object), 1, False)
