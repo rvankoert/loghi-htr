@@ -6,6 +6,7 @@ import os
 from typing import Any, Dict, Optional
 import json
 import shutil
+import tempfile
 import warnings
 import zipfile
 
@@ -221,7 +222,7 @@ def _convert_old_model_to_new(model_file: str,
     """
 
     # Temporary directory to extract the .keras file contents
-    temp_dir = "/tmp/keras_model_extraction"
+    temp_dir = os.path.join(tempfile.gettempdir(), "keras_model_extraction")
 
     # Ensure the temp directory is clean
     if os.path.exists(temp_dir):
