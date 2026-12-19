@@ -55,7 +55,9 @@ def safe_decode_image_py(image_bytes, channels=3, expand_animations=False):
             gray = np.where((R == G) & (R == B), R,
                             (9797 * R + 19234 * G + 3737 * B) >> 15)
             return gray.astype(np.uint8)[:, :, None]
-        return np.array(img.convert("RGB"), dtype=np.uint8)
+        # Keep the alpha channel for 4-channel models; everything else is RGB.
+        mode = "RGBA" if channels == 4 else "RGB"
+        return np.array(img.convert(mode), dtype=np.uint8)
     except Exception:
         # Same corrupt/undecodable-image fallback as before: 64x64 zeros
         # (becomes 0.5 after the 0.5 - x/255 transform in load_image).
